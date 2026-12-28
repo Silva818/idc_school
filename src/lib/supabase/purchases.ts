@@ -207,6 +207,29 @@ export async function markPurchasePaidAndProcess(idPaymentRaw: string) {
     }
 
     if (!terminalStatus(found.row.status)) {
+      // Limit only the optional timestamp write, never the payment processing.
+      try {
+        const paidAtPatch = await supabaseRestRequest(
+          `purchases?id=eq.${encodeURIComponent(found.row.id)}&status=eq.Created&paid_at=is.null`,
+          {
+            method: "PATCH",
+            signal: AbortSignal.timeout(1000),
+            body: JSON.stringify({ paid_at: new Date().toISOString() }),
+          }
+        );
+        if (!paidAtPatch.ok) {
+          console.warn("[supabase:purchases] paid_at update failed", {
+            id_payment: idPayment,
+            status: paidAtPatch.status,
+          });
+        }
+      } catch (error) {
+        console.warn("[supabase:purchases] paid_at update failed", {
+          id_payment: idPayment,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+
       const patch = await supabaseRestRequest(
         `purchases?id=eq.${encodeURIComponent(found.row.id)}`,
         {
