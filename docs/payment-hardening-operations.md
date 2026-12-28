@@ -2,21 +2,6 @@
 
 This document describes the operational safeguards required for idempotent payment processing.
 
-## Airtable Automation Dedupe (Clients Top-Up)
-
-Apply these rules in Airtable automations that write to `clients` or adjust balance:
-
-1. Trigger only on status transition `created -> paid` in purchases table.
-2. Before top-up, lookup by `id_payment` in destination table/log.
-3. If the same `id_payment` already exists, skip top-up.
-4. Store `id_payment` on every top-up row for deterministic dedupe.
-
-Recommended guard formula:
-
-- `AND({Status}='paid', {PreviousStatus}='created')`
-
-If `PreviousStatus` is unavailable in automation context, keep a dedicated processing log keyed by `id_payment`.
-
 ## Reconcile Endpoint (Flag-Gated)
 
 Endpoint: `POST /api/reconcile-payments`

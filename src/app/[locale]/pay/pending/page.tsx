@@ -174,8 +174,7 @@ export default function PayPendingPage() {
                   ⏳ Ждём подтверждение банка…
                 </p>
                 <p className="mt-2 text-sm text-brand-muted">
-                  Мы автоматически проверяем статус каждые несколько секунд и
-                  обновляем покупку в Airtable.
+                  Обновляем статус покупки
                 </p>
               </>
             )}

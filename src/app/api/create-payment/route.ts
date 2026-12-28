@@ -104,42 +104,6 @@ async function initAmeriaPayment(params: {
 
 }
 
-/* ---------------- AIRTABLE ---------------- */
-
-async function sendPurchaseToAirtable(fields: Record<string, any>) {
-  const apiKey = process.env.AIRTABLE_API_KEY;
-  const baseId = process.env.AIRTABLE_BASE_ID;
-  const table = process.env.AIRTABLE_PURCHASE_WEBSITE_TABLE;
-
-
-  if (!apiKey || !baseId || !table) {
-    console.warn("❌ Airtable env missing — skip log");
-    return;
-  }
-
-  const url = `https://api.airtable.com/v0/${baseId}/${encodeURIComponent(
-    table
-  )}`;
-
-  try {
-    const r = await fetch(url, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ fields }),
-      cache: "no-store",
-    });
-
-    if (!r.ok) {
-      console.error("❌ Airtable write failed");
-    }
-  } catch (err) {
-    console.error("💥 Airtable fetch crashed:", err);
-  }
-}
-
 /* ---------------- TG TOKEN ---------------- */
 
 function makeTelegramLinkToken() {
@@ -260,7 +224,7 @@ export async function POST(req: Request) {
 
     const currencyCode = String(currency).toLowerCase();
     const courseCode = courseCodeFromCourseName(courseName ?? "");
-    const courseNameForAirtable = courseCode ? `ds_${currencyCode}_${courseCode}` : "";
+    const courseNameForPurchase = courseCode ? `ds_${currencyCode}_${courseCode}` : "";
 
     const { paymentUrl, paymentId } = await initAmeriaPayment({
       orderId,
@@ -274,23 +238,7 @@ export async function POST(req: Request) {
 
     const purchaseSum = Number(amount);
 
-    await sendPurchaseToAirtable({
-      email: normalizedEmail,
-      FIO: fullName,
-      Phone: String(phone).trim(),
-      Sum: purchaseSum,
-      Lessons: lessons,
-      id_payment: paymentId,
-      Currency: currency,
-      Tag: normalizedTariffId,
-      format: "ds",
-      Status: "created",
-      tg_link_token: tgToken,
-      locale: safeLocale,
-      course_name: courseNameForAirtable,
-    });
-
-    await upsertPurchaseCreated({
+    const saved = await upsertPurchaseCreated({
       source_channel: "website",
       email: normalizedEmail,
       fi: fullName,
@@ -300,7 +248,7 @@ export async function POST(req: Request) {
       lessons,
       price_per_lesson: lessons > 0 ? purchaseSum / lessons : 0,
       id_payment: paymentId,
-      course_name: courseNameForAirtable,
+      course_name: courseNameForPurchase,
       tag: supabaseTag,
       tariff_label: String(tariffLabel ?? "").trim() || normalizedTariffId,
       format: "ds",
@@ -312,6 +260,11 @@ export async function POST(req: Request) {
       studio_slug: null,
       slot_start_at: null,
     });
+
+    if (!saved.ok || saved.skipped) {
+      console.error("order not saved", { paymentId });
+      return NextResponse.json({ error: "Server error" }, { status: 500 });
+    }
 
     return NextResponse.json({ paymentUrl, paymentId, orderId, tgToken });
   } catch (e: any) {

@@ -135,7 +135,8 @@
         "invalidEmail": "Please check your email — it looks invalid.",
         "invalidDial": "Please check the country code (for example, +34).",
         "invalidPhone": "Please check your phone number — it looks incomplete or has extra digits.",
-        "chooseCourse": "Please choose a course."
+        "chooseCourse": "Please choose a course.",
+        "createOrderFailed": "We couldn't create your order. Please try again"
       }
     },
     "countries": {

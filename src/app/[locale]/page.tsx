@@ -594,6 +594,12 @@ const [buyTariffId, setBuyTariffId] =
   const [buyCourse, setBuyCourse] = useState<string>("");
   const [buyAgreed, setBuyAgreed] = useState(false);
   const [isBuySubmitting, setIsBuySubmitting] = useState(false);
+  const [orderFailed, setOrderFailed] = useState(false);
+  const orderError = orderFailed && (
+    <p role="alert" className="rounded-2xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-300">
+      {tErr("createOrderFailed")}
+    </p>
+  );
 
   const [buyTriedSubmit, setBuyTriedSubmit] = useState(false);
   const [buyErrors, setBuyErrors] = useState<FormErrors>({});
@@ -621,7 +627,7 @@ const [buyTariffId, setBuyTariffId] =
     const node = funnelStep === 1 ? front : back;
     if (!node) return;
     flip.style.height = `${node.scrollHeight}px`;
-  }, [isFunnelMode, funnelStep, activeCurrency]);
+  }, [isFunnelMode, funnelStep, activeCurrency, orderFailed]);
 
   useEffect(() => {
     if (!isFunnelMode) return;
@@ -659,6 +665,7 @@ const [buyTariffId, setBuyTariffId] =
 
   function closePurchaseModal() {
     if (isBuySubmitting) return;
+    setOrderFailed(false);
     setIsPurchaseModalOpen(false);
     setIsFunnelMode(false);
     setFunnelStep(1);
@@ -696,6 +703,7 @@ const [buyTariffId, setBuyTariffId] =
   
   function closeGiftModal() {
     if (isGiftSubmitting) return;
+    setOrderFailed(false);
     setIsGiftModalOpen(false);
   
     setGiftTriedSubmit(false);
@@ -813,6 +821,7 @@ const [buyTariffId, setBuyTariffId] =
     e.preventDefault();
     if (!giftAgreed || isGiftSubmitting) return;
 
+    setOrderFailed(false);
     setGiftTriedSubmit(true);
 
     const errs = validateGiftForm();
@@ -846,6 +855,7 @@ const [buyTariffId, setBuyTariffId] =
       });
 
       if (!res.ok) {
+        setOrderFailed(true);
         console.error("Ошибка создания оплаты (gift)", await res.text());
         return;
       }
@@ -863,9 +873,11 @@ const [buyTariffId, setBuyTariffId] =
         });
         window.location.href = data.paymentUrl;
       } else {
+        setOrderFailed(true);
         console.error("paymentUrl не получен из API (gift)");
       }
     } catch (err) {
+      setOrderFailed(true);
       console.error("Ошибка запроса (gift)", err);
     } finally {
       setIsGiftSubmitting(false);
@@ -893,6 +905,7 @@ const [buyTariffId, setBuyTariffId] =
     e.preventDefault();
     if (!buyAgreed || isBuySubmitting) return;
 
+    setOrderFailed(false);
     const selectedTariff =
   purchaseOptions ??
   (buyTariffId
@@ -952,6 +965,7 @@ if (!selectedTariff) {
       });
 
       if (!res.ok) {
+        setOrderFailed(true);
         console.error("Ошибка создания оплаты", await res.text());
       } else {
         const data = await res.json();
@@ -968,10 +982,12 @@ if (!selectedTariff) {
           });
           window.location.href = data.paymentUrl;
         } else {
+          setOrderFailed(true);
           console.error("paymentUrl не получен из API");
         }
       }
     } catch (err) {
+      setOrderFailed(true);
       console.error("Ошибка запроса (покупка тарифа)", err);
     } finally {
       setIsBuySubmitting(false);
@@ -2020,6 +2036,7 @@ if (!selectedTariff) {
                           type="button"
                           className="text-[12px] sm:text-sm text-brand-muted hover:text-white transition-colors underline decoration-dotted"
                           onClick={() => {
+                            setOrderFailed(false);
                             setFunnelStep(1);
                           }}
                         >
@@ -2283,6 +2300,7 @@ if (!selectedTariff) {
                 </span>
               </label>
 
+              {orderError}
               <button
                 type="submit"
                 disabled={isBuySubmitting || !buyAgreed}
@@ -2569,6 +2587,7 @@ if (!selectedTariff) {
                 </span>
               </label>
 
+              {orderError}
               <button
                 type="submit"
                 disabled={isBuySubmitting || !buyAgreed}
@@ -2906,6 +2925,7 @@ if (!selectedTariff) {
                 </span>
               </label>
 
+              {orderError}
               <button
                 type="submit"
                 disabled={isGiftSubmitting || !giftAgreed}
