@@ -97,38 +97,6 @@ async function initAmeriaPayment(params: {
   return { paymentUrl, paymentId: data.PaymentID, orderId: params.orderId };
 }
 
-/* ---------------- AIRTABLE ---------------- */
-
-async function sendToAirtable(fields: Record<string, any>) {
-  const apiKey = process.env.AIRTABLE_API_KEY;
-  const baseId = process.env.AIRTABLE_BASE_ID;
-  const table = process.env.AIRTABLE_PURCHASE_WEBSITE_TABLE;
-
-  if (!apiKey || !baseId || !table) return;
-  
-
-  const url = `https://api.airtable.com/v0/${baseId}/${encodeURIComponent(table)}`;
-
-  try {
-    const r = await fetch(url, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ fields }),
-      cache: "no-store",
-    });
-
-
-    if (!r.ok) {
-      console.error("❌ Airtable write failed:", r.status);
-    }
-  } catch (err) {
-    console.error("💥 Airtable fetch crashed:", err);
-  }
-}
-
 /* ---------------- TG TOKEN ---------------- */
 
 function makeTelegramLinkToken() {
@@ -208,22 +176,6 @@ export async function POST(req: Request) {
     const tgToken = makeTelegramLinkToken();
     const orderId = makeOrderIdFromToken(tgToken);
 
-    // Airtable base fields
-    const airtableFieldsBase = {
-      email: normalizedBuyerEmail,
-      FIO: buyerName,
-      Phone: buyerPhone, // поле должно существовать в Airtable
-      Sum: Number(amount),
-      Lessons: 0,
-      Currency: currency,
-      Tag: "gift_certificate",
-      format: "ds",
-      Status: "created",
-      tg_link_token: tgToken,
-      locale: safeLocale,
-      GiftRecipient: recipientName, // поле должно существовать в Airtable
-    };
-
     /* ---------- AMERIA ---------- */
     const description = `I Do Calisthenics - Gift Certificate`;
 
@@ -246,12 +198,7 @@ export async function POST(req: Request) {
 
     const purchaseSum = Number(amount);
 
-    await sendToAirtable({
-      ...airtableFieldsBase,
-      id_payment: paymentId,
-    });
-
-    await upsertPurchaseCreated({
+    const saved = await upsertPurchaseCreated({
       source_channel: "website",
       email: normalizedBuyerEmail,
       fi: buyerName,
@@ -273,6 +220,11 @@ export async function POST(req: Request) {
       studio_slug: null,
       slot_start_at: null,
     });
+
+    if (!saved.ok || saved.skipped) {
+      console.error("order not saved", { paymentId });
+      return NextResponse.json({ error: "Server error" }, { status: 500 });
+    }
 
     return NextResponse.json({ paymentUrl, paymentId, orderId, tgToken });
   } catch (e: any) {

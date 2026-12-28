@@ -33,10 +33,20 @@ export type UpsertPurchaseCreatedInput = {
   format?: string | null;
 };
 
-type PurchaseLookupRow = {
+type PurchaseLookupRow = Pick<UpsertPurchaseCreatedInput,
+  "tg_link_token" | "fi" | "email" | "phone" | "lessons" | "currency" |
+  "course_name" | "tag" | "tariff_label" | "locale"
+> & {
   id: string;
   status: PurchaseStatus | string | null;
   id_payment: string;
+  sum?: number;
+};
+
+// Server-only fields for check-payment, separate from the public RPC result.
+export type PurchaseDetails = {
+  purchase?: PurchaseLookupRow;
+  firstPaid?: boolean;
 };
 
 function normalizePaymentId(raw: string) {
@@ -48,8 +58,11 @@ function terminalStatus(status: unknown) {
   return s === "paid" || s === "matched";
 }
 
-async function queryPurchaseByPaymentId(idPayment: string) {
-  const q = `purchases?select=id,status,id_payment&id_payment=eq.${encodeURIComponent(
+async function queryPurchaseByPaymentId(idPayment: string, withDetails: boolean) {
+  const fields = withDetails
+    ? "id,status,id_payment,tg_link_token,fi,email,phone,sum,lessons,currency,course_name,tag,tariff_label,locale"
+    : "id,status,id_payment";
+  const q = `purchases?select=${fields}&id_payment=eq.${encodeURIComponent(
     idPayment
   )}&limit=1`;
   const response = await supabaseRestRequest(q, { method: "GET" });
@@ -65,14 +78,14 @@ async function queryPurchaseByPaymentId(idPayment: string) {
   return { ok: true as const, row: rows[0] ?? null, rows };
 }
 
-async function getPurchaseByPaymentId(idPaymentRaw: string) {
+async function getPurchaseByPaymentId(idPaymentRaw: string, withDetails = false) {
   const canonical = normalizePaymentId(idPaymentRaw);
   const variants = Array.from(
     new Set([canonical, canonical.toLowerCase(), String(idPaymentRaw ?? "").trim()])
   ).filter(Boolean);
 
   for (const variant of variants) {
-    const result = await queryPurchaseByPaymentId(variant);
+    const result = await queryPurchaseByPaymentId(variant, withDetails);
     if (!result.ok) return result;
     if (result.row) return result;
   }
@@ -152,7 +165,7 @@ export async function upsertPurchaseCreated(input: UpsertPurchaseCreatedInput) {
     });
     const json = await readJsonSafe(response);
 
-    if (!response.ok) {
+    if (!response.ok || !Array.isArray(json) || json.length !== 1 || json[0]?.id_payment !== idPayment) {
       console.warn("[supabase:purchases] upsert failed", {
         status: response.status,
       });
@@ -171,7 +184,7 @@ export async function upsertPurchaseCreated(input: UpsertPurchaseCreatedInput) {
   }
 }
 
-export async function markPurchasePaidAndProcess(idPaymentRaw: string) {
+export async function markPurchasePaidAndProcess(idPaymentRaw: string, details?: PurchaseDetails) {
   const gate = isSupabaseFeatureEnabled("purchases");
   if (!gate.ok) {
     console.info("[supabase:purchases] mark paid skip:", gate.reason);
@@ -184,7 +197,7 @@ export async function markPurchasePaidAndProcess(idPaymentRaw: string) {
   }
 
   try {
-    const found = await getPurchaseByPaymentId(idPayment);
+    const found = await getPurchaseByPaymentId(idPayment, !!details);
     if (!found.ok) {
       console.warn("[supabase:purchases] lookup failed on mark paid", {
         status: found.status,
@@ -204,6 +217,11 @@ export async function markPurchasePaidAndProcess(idPaymentRaw: string) {
         reason: "purchase_not_found" as const,
         id_payment: idPayment,
       };
+    }
+
+    if (details) {
+      details.purchase = found.row;
+      details.firstPaid = false;
     }
 
     if (!terminalStatus(found.row.status)) {
@@ -231,7 +249,7 @@ export async function markPurchasePaidAndProcess(idPaymentRaw: string) {
       }
 
       const patch = await supabaseRestRequest(
-        `purchases?id=eq.${encodeURIComponent(found.row.id)}`,
+        `purchases?id=eq.${encodeURIComponent(found.row.id)}&status=not.in.(Paid,paid,Matched,matched)`,
         {
           method: "PATCH",
           headers: {
@@ -252,6 +270,8 @@ export async function markPurchasePaidAndProcess(idPaymentRaw: string) {
           data: patchJson,
         };
       }
+      // Only the request that changed the status may send a notification.
+      if (details) details.firstPaid = Array.isArray(patchJson) && patchJson.length === 1;
     }
 
     const rpc = await supabaseRpc("process_paid_purchase", {
