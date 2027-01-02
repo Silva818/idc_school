@@ -203,7 +203,7 @@ for (const [kind, raw] of [["lower", paymentId.toLowerCase()], ["upper", payment
       }]]);
     }
     db.details = { PaymentID: raw === paymentId ? raw.toLowerCase() : paymentId };
-    assert.match(await (await returned()).text(), /Проверяем оплату/);
+    assert.match(await (await returned()).text(), /Вернитесь в Telegram/);
     assert.equal((await confirm()).status, "paid");
     assert.equal(db.detailsId, raw);
     assert.equal(db.row.id_payment, raw);
@@ -424,18 +424,25 @@ test("channel lookup outage preserves website fallback and independent pre-write
   assert.equal(db.tg, 1);
 });
 
-test("same BackURL: Telegram result is read-only and never shows registration or website links", async t => {
+test("same BackURL: Telegram result is static, read-only and never shows registration or website links", async t => {
   const db = setup(t);
   await issue();
-  db.details = { PaymentState: "payment_declined" };
-  assert.match(await (await returned()).text(), /Платёж отклонён/);
-  db.details = {};
-  assert.match(await (await returned()).text(), /Проверяем оплату/);
-  assert.equal(db.rpc, 0);
-  await confirm();
+  const writes = db.writes;
   const html = await (await returned()).text();
-  assert.match(html, /Оплата подтверждена/);
-  assert.doesNotMatch(html, /start=|buyer@|paymentID|Регистрация|#pricing/);
+  assert.match(html, /<html lang="ru">/);
+  assert.ok(html.includes("<h1>Вернитесь в Telegram</h1>" +
+    "<p>После успешной оплаты ваш баланс будет автоматически пополнен.</p>" +
+    "<p>Если вы не завершили оплату, вернитесь в бот.</p>" +
+    "<p>Вы можете закрыть эту страницу.</p>"));
+  assert.doesNotMatch(html, /refresh|start=|buyer@|paymentID|Регистрация|#pricing/);
+  assert.equal(db.deposits + db.rpc + db.tg, 0);
+  assert.equal(db.writes, writes);
+  const english = await (await back(new NextRequest(
+    `https://site.invalid/pay/ameria/return?locale=en&paymentID=${paymentId}`))).text();
+  assert.match(english, /<html lang="en">[\s\S]*<h1>Return to Telegram<\/h1>[\s\S]*Back to Telegram/);
+  assert.doesNotMatch(english, /[а-яё]/i);
+  await confirm();
+  assert.equal(await (await returned()).text(), html);
   assert.equal(db.credits, 1);
 });
 
