@@ -2,7 +2,7 @@ import "server-only";
 import { isSupabaseFeatureEnabled, readJsonSafe, supabaseRestRequest, supabaseRpc } from "@/lib/supabase/server";
 import { AmeriaFailure, report, transport } from "./diagnostics";
 import { checkoutId, pilot, type Order, type Purchase } from "./order";
-import { bankStatus, initPayment, lifetimeSeconds, normalizeId, paymentLink } from "./vpos";
+import { bankStatus, initPayment, isPaymentId, lifetimeSeconds, normalizeId, paymentLink, uuidPattern } from "./vpos";
 
 const scope = `source_channel=eq.telegram_bot&payment_provider=eq.ameria&tgid=eq.${pilot}`;
 const fields = "id,id_payment,tgid,source_channel,payment_provider,status,created_time,processed_at,paid_at," +
@@ -71,23 +71,25 @@ export async function createOrder(order: Order) {
       "PATCH", { id_payment: id }));
     if (!matches(saved, order) || saved.id_payment !== id) return report("bind", "inconsistent_order");
   }
-  const paymentId = normalizeId(saved.id_payment);
-  if (!paymentId || paymentId !== saved.id_payment) return report("bind", "invalid_payment_id");
-  return { paymentId, paymentLink: paymentLink(paymentId) };
+  const paymentId = saved.id_payment;
+  if (!isPaymentId(paymentId)) return report("bind", "invalid_payment_id");
+  return { paymentId, paymentLink: paymentLink(paymentId, reservation.status === 409) };
 }
 
 export async function findOrder(paymentId: string, timeout = 5000, stage: "lookup" | "verify_credit" = "lookup") {
   // A configuration outage is retryable, not a terminal "not_found".
   if (!isSupabaseFeatureEnabled("purchases").ok) throw new AmeriaFailure(stage, "configuration");
+  // Only UUIDs may differ in case on return. Reject ambiguous matches via one().
+  const operator = uuidPattern.test(paymentId) ? "ilike" : "eq";
   const p = await one<Purchase>(stage, await db(stage,
-    `purchases?select=${fields}&${scope}&id_payment=eq.${encodeURIComponent(paymentId)}&limit=1`,
+    `purchases?select=${fields}&${scope}&id_payment=${operator}.${encodeURIComponent(paymentId)}&limit=2`,
     "GET", undefined, timeout));
-  return isOurs(p) && p.id_payment === paymentId ? p : null;
+  return isOurs(p) && isPaymentId(p.id_payment) && normalizeId(p.id_payment) === normalizeId(paymentId) ? p : null;
 }
 
 export async function checkOrder(paymentId: string) {
   const p = await findOrder(paymentId);
-  if (!p || !["Created", "Paid"].includes(p.status)) {
+  if (!p?.id_payment || !["Created", "Paid"].includes(p.status)) {
     report("lookup", "not_found");
     return "not_found";
   }
@@ -101,14 +103,14 @@ export async function checkOrder(paymentId: string) {
 
   if (p.status === "Created") {
     // One conditional write: eligibility in the RPC must never see Paid without paid_at.
-    const filter = `${scope}&id=eq.${p.id}&id_payment=eq.${encodeURIComponent(paymentId)}` +
+    const filter = `${scope}&id=eq.${p.id}&id_payment=eq.${encodeURIComponent(p.id_payment)}` +
       `&status=eq.Created&processed_at=is.null&sum=eq.${p.sum}&currency=eq.${p.currency}` +
       (p.paid_at ? "&paid_at=not.is.null" : "&paid_at=is.null");
     const changed = await one<Purchase>("mark_paid", await db("mark_paid", `purchases?select=${fields}&${filter}`, "PATCH", {
       status: "Paid", ...(!p.paid_at && { paid_at: new Date().toISOString() }),
     }));
     const current = changed ?? await findOrder(paymentId);
-    if (!isOurs(current) || current.id !== p.id || current.id_payment !== paymentId ||
+    if (!isOurs(current) || current.id !== p.id || current.id_payment !== p.id_payment ||
         current.status !== "Paid" || !current.paid_at ||
         current.sum !== p.sum || current.currency !== p.currency) {
       report("mark_paid", "inconsistent_order");

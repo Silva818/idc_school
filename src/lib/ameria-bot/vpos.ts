@@ -4,13 +4,26 @@ import { AmeriaFailure, report, transport, type Reason } from "./diagnostics";
 import type { Order, Purchase } from "./order";
 
 const codes = { EUR: "978", USD: "840" };
+const descriptions = {
+  short1: "I Do Calisthenics - 1 lesson",
+  short12: "I Do Calisthenics - 12 lessons (4 weeks)",
+  long12: "I Do Calisthenics - 12 lessons (8 weeks)",
+  long36: "I Do Calisthenics - 36 lessons",
+};
 export const lifetimeSeconds = 1200;
 
+export const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+export function isPaymentId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_.-]{6,80}$/.test(value);
+}
+
+// Comparison key only. Persist and send the exact ID returned by InitPayment.
 export function normalizeId(value: unknown) {
   if (typeof value !== "string") return null;
   const id = value.trim();
-  if (!/^[A-Za-z0-9_.-]{6,80}$/.test(id)) return null;
-  return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id) ? id.toUpperCase() : id;
+  if (!isPaymentId(id)) return null;
+  return uuidPattern.test(id) ? id.toUpperCase() : id;
 }
 
 function orderId(id: string) {
@@ -44,15 +57,15 @@ async function vpos(method: "InitPayment" | "GetPaymentDetails", fields: object)
 export async function initPayment(order: Order) {
   const data = await vpos("InitPayment", {
     Amount: order.sum, Currency: codes[order.currency], OrderID: orderId(order.id),
-    Description: `I Do Calisthenics - ${order.course_name} - ${order.lessons} lessons`,
+    Description: descriptions[order.tag],
     BackURL: `${base(process.env.APP_BASE_URL, true)}/pay/ameria/return?locale=ru`,
     Opaque: JSON.stringify({
       tariffId: order.tag, courseName: order.course_name, currency: order.currency, locale: "ru",
     }),
     Timeout: lifetimeSeconds,
   });
-  const id = normalizeId(data.PaymentID);
-  if (data.ResponseCode !== 1 || !id) {
+  const id = data.PaymentID;
+  if (data.ResponseCode !== 1 || !isPaymentId(id)) {
     const reason = data.ResponseCode == null ? "missing_ResponseCode" :
       data.ResponseCode !== 1 ? "init_rejected" : "invalid_payment_id";
     throw new AmeriaFailure("InitPayment", reason, data.ResponseCode);
@@ -60,8 +73,16 @@ export async function initPayment(order: Order) {
   return id;
 }
 
-export function paymentLink(id: string) {
-  return `${base(process.env.AMERIA_VPOS_BASE)}/Payments/Pay?id=${encodeURIComponent(id)}&lang=ru`;
+export function paymentLink(id: string, reissued: boolean) {
+  const link = `${base(process.env.AMERIA_VPOS_BASE)}/Payments/Pay?id=${encodeURIComponent(id)}&lang=ru`;
+  const lower = /[a-z]/.test(id);
+  const upper = /[A-Z]/.test(id);
+  console.info("ameria_payment", {
+    stage: "payment_link", reissued,
+    payment_id_case: lower ? (upper ? "mixed" : "lower") : (upper ? "upper" : "none"),
+    payment_id_changed: new URL(link).searchParams.get("id") !== id,
+  });
+  return link;
 }
 
 function cents(value: unknown) {
@@ -99,7 +120,9 @@ export async function bankStatus(p: Purchase) {
   if (status !== 2 && status !== "2") return reject("order_status");
   const expected = orderId(p.id);
   if (d.OrderID !== expected && d.OrderID !== String(expected)) return reject("order_id_mismatch");
-  if ("PaymentID" in d && normalizeId(d.PaymentID) !== p.id_payment) return reject("payment_id_mismatch");
+  if ("PaymentID" in d && (!p.id_payment || normalizeId(d.PaymentID) !== normalizeId(p.id_payment))) {
+    return reject("payment_id_mismatch");
+  }
   if (!codes[p.currency] || d.Currency !== codes[p.currency]) return reject("currency_mismatch");
   const amount = cents(p.sum);
   if (!amount || cents(d.Amount) !== amount) return reject("amount_mismatch");
