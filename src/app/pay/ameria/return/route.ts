@@ -77,7 +77,7 @@ export async function GET(req: NextRequest) {
     sp.get("id") ||
     "";
 
-  const telegram = await botResult(paymentId || sp.get("paymentid") || "");
+  const telegram = await botResult(paymentId || sp.get("paymentid") || "", pickLocale(req));
   if (telegram) return telegram;
 
   const responseCodeRaw =
