@@ -77,6 +77,7 @@ function setup(t) {
     }
     if (host === "bank.invalid" && pathname.endsWith("/GetPaymentDetails")) {
       db.deposits++;
+      db.detailsId = body.PaymentID;
       if (db.timeout) throw new DOMException(order.email, "TimeoutError");
       if (db.badHttp) return json({ ResponseCode: "0999", ResponseMessage: order.email }, 502);
       if (db.badJson) return new Response(order.email);
@@ -162,6 +163,11 @@ for (const course of ["light", "classic", "pullups", "handstand"]) {
         assert.deepEqual(result, { paymentId, paymentLink: `https://bank.invalid/vpos/Payments/Pay?id=${paymentId}&lang=ru` });
         assert.equal(db.bank.Amount, prices[i]);
         assert.equal(db.bank.Currency, currency === "EUR" ? "978" : "840");
+        assert.equal(db.bank.Description, "I Do Calisthenics - " +
+          ["1 lesson", "12 lessons (4 weeks)", "12 lessons (8 weeks)", "36 lessons"][i]);
+        assert.equal(db.bank.Opaque, JSON.stringify({
+          tariffId, courseName: `ds_${currency.toLowerCase()}_${course}`, currency, locale: "ru",
+        }));
         assert.equal(db.bank.BackURL, "https://site.invalid/pay/ameria/return?locale=ru");
         assert.equal(db.bank.Timeout, 1200);
         assert.equal(db.row.course_name, `ds_${currency.toLowerCase()}_${course}`);
@@ -181,6 +187,40 @@ for (const course of ["light", "classic", "pullups", "handstand"]) {
     }
   }
 }
+
+for (const [kind, raw] of [["lower", paymentId.toLowerCase()], ["upper", paymentId], ["mixed", paymentId.replace("AAAA", "aAaA")]]) {
+  test(`PaymentID ${kind}: preserve bank spelling in storage, first link, reissue and details`, async t => {
+    const db = setup(t);
+    db.initReply = { ResponseCode: 1, PaymentID: raw };
+    for (const reissued of [false, true]) {
+      assert.deepEqual(await (await issue()).json(), {
+        paymentId: raw, paymentLink: `https://bank.invalid/vpos/Payments/Pay?id=${raw}&lang=ru`,
+      });
+      assert.equal(db.row.id_payment, raw);
+      assert.equal(db.init, 1);
+      assert.deepEqual(db.logs.splice(0), [["ameria_payment", {
+        stage: "payment_link", reissued, payment_id_case: kind, payment_id_changed: false,
+      }]]);
+    }
+    db.details = { PaymentID: raw === paymentId ? raw.toLowerCase() : paymentId };
+    assert.match(await (await returned()).text(), /Проверяем оплату/);
+    assert.equal((await confirm()).status, "paid");
+    assert.equal(db.detailsId, raw);
+    assert.equal(db.row.id_payment, raw);
+    assert.equal((await confirm()).status, "paid");
+    assert.equal(db.credits, 1);
+  });
+}
+
+test("non-UUID PaymentID remains case sensitive", async t => {
+  const db = setup(t);
+  db.initReply = { ResponseCode: 1, PaymentID: "Case-Sensitive" };
+  await issue();
+  db.details = { PaymentID: "case-sensitive" };
+  const result = await check(request("check", { paymentId: "Case-Sensitive", tgId }));
+  assert.equal((await result.json()).status, "unverified");
+  assert.equal(db.rpc, 0);
+});
 
 test("existing clients only; email fallback; concurrent and repeated create use one InitPayment", async t => {
   const db = setup(t);
@@ -224,6 +264,7 @@ test("diagnostics: InitPayment logs only stage, fixed reason and short numeric b
 test("diagnostics: transport, strict verification and RPC never log payloads or exceptions", async t => {
   const db = setup(t);
   await issue();
+  db.logs.length = 0;
   for (const [flag, reason] of [["badJson", "invalid_response"], ["timeout", "timeout"], ["badHttp", "http_error"]]) {
     db[flag] = true;
     assert.deepEqual(await confirm(), { status: "unverified" });
