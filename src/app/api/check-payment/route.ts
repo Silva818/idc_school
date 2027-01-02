@@ -1,6 +1,7 @@
 // src/app/api/check-payment/route.ts
 import { NextResponse } from "next/server";
 import {
+  isTelegramAmeriaPayment,
   markPurchasePaidAndProcess,
   type PurchaseDetails,
 } from "@/lib/supabase/purchases";
@@ -223,6 +224,10 @@ function ameriaStatus(details: any): {
 
 /* ---------------- API ---------------- */
 
+function botPurchaseResponse() {
+  return NextResponse.json({ ok: false, paid: false, status: "error" }, { status: 409 });
+}
+
 export async function POST(req: Request) {
   try {
     const body = await req.json().catch(() => ({}));
@@ -242,6 +247,7 @@ export async function POST(req: Request) {
       );
     }
 
+    if (await isTelegramAmeriaPayment(paymentId)) return botPurchaseResponse();
     const details = await getAmeriaPaymentDetails(paymentId);
     const paid = isPaidAmeria(details);
     const bank = ameriaStatus(details);
@@ -262,6 +268,7 @@ export async function POST(req: Request) {
 
     const purchaseDetails: PurchaseDetails = {};
     const supabaseResult = await markPurchasePaidAndProcess(paymentId, purchaseDetails);
+    if (supabaseResult.reason === "bot_purchase") return botPurchaseResponse();
     logStage("supabase_mark_paid", supabaseResult.ok ? "ok" : "error", {
       paymentId,
       reason: supabaseResult.reason ?? supabaseResult.skipped,
