@@ -1,5 +1,6 @@
 // src/app/pay/ameria/return/route.ts
 import { NextRequest, NextResponse } from "next/server";
+import { botResult } from "@/lib/ameria-bot/result";
 
 const LOCALES = new Set(["en", "ru"]);
 
@@ -76,6 +77,9 @@ export async function GET(req: NextRequest) {
     sp.get("id") ||
     "";
 
+  const telegram = await botResult(paymentId || sp.get("paymentid") || "");
+  if (telegram) return telegram;
+
   const responseCodeRaw =
     sp.get("responseCode") ||
     sp.get("ResponseCode") ||
@@ -115,8 +119,6 @@ if (!paymentId) targetPath = "/pay/pending";
     maxAge: 60 * 60 * 24 * 365,
     sameSite: "lax",
   });
-  console.log("🔙 Ameria return query:", Object.fromEntries(req.nextUrl.searchParams.entries()));
-
   return res;
   
 }

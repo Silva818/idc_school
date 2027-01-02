@@ -58,15 +58,35 @@ function terminalStatus(status: unknown) {
   return s === "paid" || s === "matched";
 }
 
+// Public status checks: exclude both Railway and Vercel before contacting VPOS.
+// A lookup outage must not disable the website's existing bank/reconcile path.
+export async function isTelegramAmeriaPayment(paymentId: string) {
+  if (!isSupabaseFeatureEnabled("purchases").ok) return false;
+  const literal = encodeURIComponent(paymentId.replace(/[\\%_]/g, "\\$&"));
+  try {
+    const r = await supabaseRestRequest(
+      `purchases?select=id&source_channel=eq.telegram_bot&payment_provider=eq.ameria&id_payment=ilike.${literal}&limit=1`,
+      { method: "GET", signal: AbortSignal.timeout(1500) });
+    const rows = await readJsonSafe<unknown[]>(r);
+    if (r.ok && Array.isArray(rows)) return rows.length > 0;
+  } catch {
+    // The independent guard in queryPurchaseByPaymentId still applies before any write.
+  }
+  console.warn("[check-payment] channel_lookup_failed");
+  return false;
+}
+
 async function queryPurchaseByPaymentId(idPayment: string, withDetails: boolean) {
   const fields = withDetails
     ? "id,status,id_payment,tg_link_token,fi,email,phone,sum,lessons,currency,course_name,tag,tariff_label,locale"
     : "id,status,id_payment";
-  const q = `purchases?select=${fields}&id_payment=eq.${encodeURIComponent(
+  const q = `purchases?select=${fields},source_channel,payment_provider&id_payment=eq.${encodeURIComponent(
     idPayment
   )}&limit=1`;
   const response = await supabaseRestRequest(q, { method: "GET" });
-  const rows = (await readJsonSafe<PurchaseLookupRow[]>(response)) || [];
+  const rows = (await readJsonSafe<(PurchaseLookupRow & {
+    source_channel: string; payment_provider: string | null;
+  })[]>(response)) || [];
   if (!response.ok) {
     return {
       ok: false as const,
@@ -74,6 +94,11 @@ async function queryPurchaseByPaymentId(idPayment: string, withDetails: boolean)
       status: response.status,
       rows,
     };
+  }
+  // Neither website checkout, its permissive confirmation nor manual reconcile
+  // may claim an Ameria order belonging to Telegram (Railway or Vercel).
+  if (rows[0]?.source_channel === "telegram_bot" && rows[0].payment_provider === "ameria") {
+    return { ok: false as const, reason: "bot_purchase" as const, status: 409 };
   }
   return { ok: true as const, row: rows[0] ?? null, rows };
 }
@@ -199,6 +224,7 @@ export async function markPurchasePaidAndProcess(idPaymentRaw: string, details?:
   try {
     const found = await getPurchaseByPaymentId(idPayment, !!details);
     if (!found.ok) {
+      if (found.reason === "bot_purchase") return found;
       console.warn("[supabase:purchases] lookup failed on mark paid", {
         status: found.status,
       });
